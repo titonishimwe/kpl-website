@@ -12,6 +12,7 @@ urlpatterns = [
     path("applications/export.csv", views.ApplicationCsvView.as_view(), name="applications_csv"),
     path("applications/<int:pk>/", views.ApplicationDetailView.as_view(), name="application_detail"),
     path("applications/<int:pk>/pdf/", views.ApplicationPdfView.as_view(), name="application_pdf"),
+    path("applications/<int:pk>/document/", views.ApplicationDocumentView.as_view(), name="application_document"),
 
     path("reservations/", views.ReservationListView.as_view(), name="reservations"),
     path("reservations/report.pdf", views.ReservationReportView.as_view(), name="reservations_report"),
@@ -20,6 +21,7 @@ urlpatterns = [
     path("settings/", views.SiteSettingsView.as_view(), name="settings"),
 
     path("users/", views.UserListView.as_view(), name="users"),
+    path("users/<int:pk>/roles/", views.UserRolesView.as_view(), name="user_roles"),
     path("users/<int:pk>/toggle/<str:what>/", views.UserToggleView.as_view(), name="user_toggle"),
 
     # Events, spaces, staff picks, impact figures, slides, closure days (see resources.py)

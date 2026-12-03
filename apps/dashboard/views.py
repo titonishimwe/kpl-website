@@ -7,7 +7,8 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.db.models.functions import TruncMonth
-from django.http import Http404, HttpResponse
+from django.contrib.auth.models import Group
+from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -18,8 +19,9 @@ from apps.core.models import (
 )
 
 from . import reports
-from .forms import ApplicationReviewForm, ReservationReviewForm, SiteSettingsForm, StaffUserCreationForm
+from .forms import ApplicationReviewForm, ReservationReviewForm, SiteSettingsForm, StaffUserCreationForm, UserRolesForm
 from .resources import RESOURCES
+from .roles import ROLES, ROLES_BY_NAME, user_roles, user_sections
 
 User = get_user_model()
 PAGE_SIZE = 25
@@ -34,6 +36,18 @@ class StaffRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
 
     def test_func(self):
         return self.request.user.is_active and self.request.user.is_staff
+
+
+class SectionRequiredMixin(StaffRequiredMixin):
+    """Staff whose roles include this view's section (superusers always pass). See roles.py."""
+
+    section = None
+
+    def get_section(self):
+        return self.section
+
+    def test_func(self):
+        return super().test_func() and self.get_section() in user_sections(self.request.user)
 
 
 class SuperuserRequiredMixin(StaffRequiredMixin):
@@ -87,87 +101,91 @@ def _month_series(qs, date_lookup, months=12):
 
 
 class DashboardHomeView(StaffRequiredMixin, View):
+    """Every staff member can open the overview, but it only shows the sections their roles cover."""
+
     def get(self, request):
+        can = user_sections(request.user)
         today = timezone.localdate()
         month_start = today.replace(day=1)
         last_month_start = (month_start - timedelta(days=1)).replace(day=1)
+        context = {"can": can, "roles": user_roles(request.user), "stats": {}, "attention": []}
+        chart = {"labels": _month_series(MembershipApplication.objects.none(), "created_at__date")[0]}
+        attention = context["attention"]
 
-        apps_qs = MembershipApplication.objects.all()
-        res_qs = RoomReservation.objects.all()
-        app_status = dict(apps_qs.values_list("status").annotate(n=Count("id")))
-        res_status = dict(res_qs.values_list("status").annotate(n=Count("id")))
-
-        this_month = apps_qs.filter(created_at__date__gte=month_start).count()
-        last_month = apps_qs.filter(created_at__date__gte=last_month_start, created_at__date__lt=month_start).count()
-
-        labels, app_series = _month_series(apps_qs, "created_at__date")
-        _, res_series = _month_series(res_qs, "reservation_date")
-
-        type_labels = dict(MembershipApplication.MEMBERSHIP_CHOICES)
-        by_type = [
-            (type_labels.get(k, k).split(" (")[0], n)
-            for k, n in apps_qs.values_list("membership_type").annotate(n=Count("id")).order_by("-n")
-        ]
-        by_space = list(res_qs.values_list("space_type").annotate(n=Count("id")).order_by("-n")[:6])
-
-        # Things staff should act on.
-        site = SiteSettings.load()
-        attention = []
-        if app_status.get("pending"):
-            attention.append(("person-vcard", f"{app_status['pending']} membership application(s) waiting for review",
-                              reverse("dashboard:applications") + "?status=pending"))
-        if res_status.get("pending"):
-            attention.append(("calendar-check", f"{res_status['pending']} reservation request(s) waiting for confirmation",
-                              reverse("dashboard:reservations") + "?status=pending"))
-        latest_pick = StaffPick.objects.filter(is_active=True).order_by("-added_on").first()
-        if not latest_pick:
-            attention.append(("bookmark-star", "No Staff Picks yet: the homepage is showing sample books",
-                              reverse("dashboard:resource_add", args=["staff-picks"])))
-        elif (today - latest_pick.added_on).days > 14:
-            attention.append(("bookmark-star", f"Staff Picks last updated {(today - latest_pick.added_on).days} days ago (due every two weeks)",
-                              reverse("dashboard:resource_list", args=["staff-picks"])))
-        if not ImpactStat.objects.filter(is_active=True).exists():
-            attention.append(("graph-up-arrow", "Add impact figures to show the “Our Impact” section on the homepage",
-                              reverse("dashboard:resource_add", args=["impact"])))
-        if not site.hero_image:
-            attention.append(("image", "Upload a homepage cover photo of readers and activities at the library",
-                              reverse("dashboard:settings")))
-        if not Event.objects.filter(event_date__gte=today).exists():
-            attention.append(("calendar-event", "No upcoming events are published",
-                              reverse("dashboard:resource_add", args=["events"])))
-
-        context = {
-            "stats": {
+        if "applications" in can:
+            apps_qs = MembershipApplication.objects.all()
+            app_status = dict(apps_qs.values_list("status").annotate(n=Count("id")))
+            this_month = apps_qs.filter(created_at__date__gte=month_start).count()
+            last_month = apps_qs.filter(created_at__date__gte=last_month_start, created_at__date__lt=month_start).count()
+            type_labels = dict(MembershipApplication.MEMBERSHIP_CHOICES)
+            by_type = [
+                (type_labels.get(k, k).split(" (")[0], n)
+                for k, n in apps_qs.values_list("membership_type").annotate(n=Count("id")).order_by("-n")
+            ]
+            _, chart["applications"] = _month_series(apps_qs, "created_at__date")
+            chart["type_labels"] = [t for t, _ in by_type]
+            chart["type_values"] = [n for _, n in by_type]
+            context["stats"].update({
                 "applications_total": apps_qs.count(),
                 "applications_pending": app_status.get("pending", 0),
                 "members_approved": app_status.get("approved", 0),
                 "applications_this_month": this_month,
                 "applications_change": this_month - last_month,
+            })
+            context["recent_applications"] = apps_qs.order_by("-created_at")[:6]
+            if app_status.get("pending"):
+                attention.append(("person-vcard", f"{app_status['pending']} membership application(s) waiting for review",
+                                  reverse("dashboard:applications") + "?status=pending"))
+
+        if "reservations" in can:
+            res_qs = RoomReservation.objects.all()
+            res_status = dict(res_qs.values_list("status").annotate(n=Count("id")))
+            by_space = list(res_qs.values_list("space_type").annotate(n=Count("id")).order_by("-n")[:6])
+            _, chart["reservations"] = _month_series(res_qs, "reservation_date")
+            chart["space_labels"] = [s for s, _ in by_space]
+            chart["space_values"] = [n for _, n in by_space]
+            context["stats"].update({
                 "reservations_pending": res_status.get("pending", 0),
                 "reservations_upcoming": res_qs.filter(reservation_date__gte=today, status="confirmed").count(),
-                "events_upcoming": Event.objects.filter(event_date__gte=today).count(),
-                "users_total": User.objects.count(),
-            },
-            "chart": {
-                "labels": labels,
-                "applications": app_series,
-                "reservations": res_series,
-                "type_labels": [t for t, _ in by_type],
-                "type_values": [n for _, n in by_type],
-                "space_labels": [s for s, _ in by_space],
-                "space_values": [n for _, n in by_space],
-            },
-            "attention": attention,
-            "recent_applications": apps_qs.order_by("-created_at")[:6],
-            "upcoming_reservations": res_qs.filter(reservation_date__gte=today).exclude(status="cancelled")
-            .order_by("reservation_date")[:6],
-            "upcoming_events": Event.objects.filter(event_date__gte=today).order_by("event_date")[:5],
-            "content_counts": {
-                "Staff Picks": StaffPick.objects.filter(is_active=True).count(),
-                "Impact figures": ImpactStat.objects.filter(is_active=True).count(),
-                "Homepage slides": HomeSlide.objects.filter(is_active=True).count(),
-            },
-        }
+            })
+            context["upcoming_reservations"] = (
+                res_qs.filter(reservation_date__gte=today).exclude(status="cancelled").order_by("reservation_date")[:6]
+            )
+            if res_status.get("pending"):
+                attention.append(("calendar-check", f"{res_status['pending']} reservation request(s) waiting for confirmation",
+                                  reverse("dashboard:reservations") + "?status=pending"))
+
+        if "staff-picks" in can:
+            latest_pick = StaffPick.objects.filter(is_active=True).order_by("-added_on").first()
+            if not latest_pick:
+                attention.append(("bookmark-star", "No Staff Picks yet: the homepage is showing sample books",
+                                  reverse("dashboard:resource_add", args=["staff-picks"])))
+            elif (today - latest_pick.added_on).days > 14:
+                attention.append(("bookmark-star", f"Staff Picks last updated {(today - latest_pick.added_on).days} days ago (due every two weeks)",
+                                  reverse("dashboard:resource_list", args=["staff-picks"])))
+        if "impact" in can and not ImpactStat.objects.filter(is_active=True).exists():
+            attention.append(("graph-up-arrow", "Add impact figures to show the “Our Impact” section on the homepage",
+                              reverse("dashboard:resource_add", args=["impact"])))
+        if "settings" in can and not SiteSettings.load().hero_image:
+            attention.append(("image", "Upload a homepage cover photo of readers and activities at the library",
+                              reverse("dashboard:settings")))
+        if "events" in can:
+            upcoming_events = Event.objects.filter(event_date__gte=today)
+            context["stats"]["events_upcoming"] = upcoming_events.count()
+            if not context["stats"]["events_upcoming"]:
+                attention.append(("calendar-event", "No upcoming events are published",
+                                  reverse("dashboard:resource_add", args=["events"])))
+
+        if request.user.is_superuser:
+            context["stats"]["users_total"] = User.objects.count()
+
+        content_counts = {}
+        for section, label, model in [("staff-picks", "Staff Picks", StaffPick), ("impact", "Impact figures", ImpactStat),
+                                      ("slides", "Homepage slides", HomeSlide)]:
+            if section in can:
+                content_counts[label] = model.objects.filter(is_active=True).count()
+        context["content_counts"] = content_counts
+        context["chart"] = chart
         return render(request, "dashboard/home.html", context)
 
 
@@ -199,7 +217,8 @@ def _filtered_applications(request):
     return qs.order_by("-created_at"), text
 
 
-class ApplicationListView(StaffRequiredMixin, View):
+class ApplicationListView(SectionRequiredMixin, View):
+    section = "applications"
     def get(self, request):
         qs, filter_summary = _filtered_applications(request)
         page = Paginator(qs, PAGE_SIZE).get_page(request.GET.get("page"))
@@ -225,7 +244,8 @@ class ApplicationListView(StaffRequiredMixin, View):
         return redirect(request.get_full_path())
 
 
-class ApplicationDetailView(StaffRequiredMixin, View):
+class ApplicationDetailView(SectionRequiredMixin, View):
+    section = "applications"
     def get(self, request, pk):
         app = get_object_or_404(MembershipApplication, pk=pk)
         return render(request, "dashboard/applications/detail.html", {
@@ -247,8 +267,10 @@ class ApplicationDetailView(StaffRequiredMixin, View):
         return render(request, "dashboard/applications/detail.html", {"app": app, "form": form})
 
 
-class ApplicationReportView(StaffRequiredMixin, View):
+class ApplicationReportView(SectionRequiredMixin, View):
     """PDF of the applications matching the current list filters."""
+
+    section = "applications"
 
     def get(self, request):
         qs, filter_summary = _filtered_applications(request)
@@ -256,14 +278,32 @@ class ApplicationReportView(StaffRequiredMixin, View):
         return _pdf_response(pdf, f"kpl-membership-applications-{timezone.localdate():%Y%m%d}.pdf")
 
 
-class ApplicationPdfView(StaffRequiredMixin, View):
+class ApplicationPdfView(SectionRequiredMixin, View):
+    section = "applications"
     def get(self, request, pk):
         app = get_object_or_404(MembershipApplication.objects.select_related("reviewed_by"), pk=pk)
         pdf = reports.application_detail_pdf(app, request.user)
         return _pdf_response(pdf, f"kpl-application-{app.pk}.pdf")
 
 
-class ApplicationCsvView(StaffRequiredMixin, View):
+class ApplicationDocumentView(SectionRequiredMixin, View):
+    """The applicant's uploaded ID / supporting document. Not served from the public /media/ URL."""
+
+    section = "applications"
+
+    def get(self, request, pk):
+        app = get_object_or_404(MembershipApplication, pk=pk)
+        if not app.document:
+            raise Http404("No document")
+        try:
+            handle = app.document.open("rb")
+        except FileNotFoundError:
+            raise Http404("Document file is missing")
+        return FileResponse(handle, filename=app.document.name.rsplit("/", 1)[-1])
+
+
+class ApplicationCsvView(SectionRequiredMixin, View):
+    section = "applications"
     def get(self, request):
         qs, _ = _filtered_applications(request)
         response = HttpResponse(content_type="text/csv; charset=utf-8")
@@ -307,7 +347,8 @@ def _filtered_reservations(request):
     return qs, text, when
 
 
-class ReservationListView(StaffRequiredMixin, View):
+class ReservationListView(SectionRequiredMixin, View):
+    section = "reservations"
     def get(self, request):
         qs, filter_summary, when = _filtered_reservations(request)
         page = Paginator(qs, PAGE_SIZE).get_page(request.GET.get("page"))
@@ -317,7 +358,8 @@ class ReservationListView(StaffRequiredMixin, View):
         })
 
 
-class ReservationDetailView(StaffRequiredMixin, View):
+class ReservationDetailView(SectionRequiredMixin, View):
+    section = "reservations"
     def get(self, request, pk):
         res = get_object_or_404(RoomReservation, pk=pk)
         clashes = RoomReservation.objects.filter(
@@ -342,7 +384,8 @@ class ReservationDetailView(StaffRequiredMixin, View):
         return render(request, "dashboard/reservations/detail.html", {"res": res, "form": form, "clashes": []})
 
 
-class ReservationReportView(StaffRequiredMixin, View):
+class ReservationReportView(SectionRequiredMixin, View):
+    section = "reservations"
     def get(self, request):
         qs, filter_summary, _ = _filtered_reservations(request)
         pdf = reports.reservations_report(qs, filter_summary, request.user)
@@ -351,6 +394,13 @@ class ReservationReportView(StaffRequiredMixin, View):
 
 # ---------------------------------------------------------------- generic content screens
 
+class ResourceSectionMixin(SectionRequiredMixin):
+    """Content screens: the section is the resource slug in the URL."""
+
+    def get_section(self):
+        return self.kwargs["slug"]
+
+
 def _resource(slug):
     try:
         return RESOURCES[slug]
@@ -358,7 +408,7 @@ def _resource(slug):
         raise Http404("Unknown section")
 
 
-class ResourceListView(StaffRequiredMixin, View):
+class ResourceListView(ResourceSectionMixin, View):
     def get(self, request, slug):
         res = _resource(slug)
         qs = res.model.objects.all()
@@ -380,7 +430,7 @@ class ResourceListView(StaffRequiredMixin, View):
         })
 
 
-class ResourceFormView(StaffRequiredMixin, View):
+class ResourceFormView(ResourceSectionMixin, View):
     template = "dashboard/resource_form.html"
 
     def _get(self, slug, pk):
@@ -405,7 +455,7 @@ class ResourceFormView(StaffRequiredMixin, View):
         return render(request, self.template, {"res": res, "obj": obj, "form": form})
 
 
-class ResourceDeleteView(StaffRequiredMixin, View):
+class ResourceDeleteView(ResourceSectionMixin, View):
     def get(self, request, slug, pk):
         res = _resource(slug)
         obj = get_object_or_404(res.model, pk=pk)
@@ -422,7 +472,8 @@ class ResourceDeleteView(StaffRequiredMixin, View):
 
 # ---------------------------------------------------------------- site settings
 
-class SiteSettingsView(StaffRequiredMixin, View):
+class SiteSettingsView(SectionRequiredMixin, View):
+    section = "settings"
     def get(self, request):
         return render(request, "dashboard/settings.html", {"form": SiteSettingsForm(instance=SiteSettings.load())})
 
@@ -438,27 +489,54 @@ class SiteSettingsView(StaffRequiredMixin, View):
 
 # ---------------------------------------------------------------- staff users (superusers only)
 
+def _users_page(request, form, show_form=False):
+    qs = User.objects.prefetch_related("groups").order_by("-is_superuser", "-is_staff", "username")
+    if q := request.GET.get("q", "").strip():
+        qs = qs.filter(Q(username__icontains=q) | Q(email__icontains=q)
+                       | Q(first_name__icontains=q) | Q(last_name__icontains=q))
+    if request.GET.get("role") == "staff":
+        qs = qs.filter(is_staff=True)
+    elif (role := request.GET.get("role")) in ROLES_BY_NAME:
+        qs = qs.filter(groups__name=role)
+    page = Paginator(qs, PAGE_SIZE).get_page(request.GET.get("page"))
+    for u in page:
+        u.role_names = {g.name for g in u.groups.all()}
+    return render(request, "dashboard/users.html", {
+        "page": page, "total": qs.count(), "form": form, "show_form": show_form, "roles": ROLES,
+    })
+
+
 class UserListView(SuperuserRequiredMixin, View):
     def get(self, request):
-        qs = User.objects.order_by("-is_superuser", "-is_staff", "username")
-        if q := request.GET.get("q", "").strip():
-            qs = qs.filter(Q(username__icontains=q) | Q(email__icontains=q)
-                           | Q(first_name__icontains=q) | Q(last_name__icontains=q))
-        if request.GET.get("role") == "staff":
-            qs = qs.filter(is_staff=True)
-        page = Paginator(qs, PAGE_SIZE).get_page(request.GET.get("page"))
-        return render(request, "dashboard/users.html", {"page": page, "total": qs.count(), "form": StaffUserCreationForm()})
+        return _users_page(request, StaffUserCreationForm())
 
     def post(self, request):
         form = StaffUserCreationForm(request.POST)
         if form.is_valid():
             user = form.save()
-            messages.success(request, f"Staff account “{user.username}” created. They can sign in and use the dashboard.")
+            roles = ", ".join(form.cleaned_data["roles"]) or "no roles yet"
+            messages.success(request, f"Staff account “{user.username}” created ({roles}).")
             return redirect("dashboard:users")
-        qs = User.objects.order_by("-is_superuser", "-is_staff", "username")
-        page = Paginator(qs, PAGE_SIZE).get_page(1)
         messages.error(request, "The new account could not be created. See the form below.")
-        return render(request, "dashboard/users.html", {"page": page, "total": qs.count(), "form": form, "show_form": True})
+        return _users_page(request, form, show_form=True)
+
+
+class UserRolesView(SuperuserRequiredMixin, View):
+    """Set which staff roles a user holds."""
+
+    def post(self, request, pk):
+        user = get_object_or_404(User, pk=pk)
+        form = UserRolesForm(request.POST)
+        if user.is_superuser:
+            messages.error(request, "Administrators already have full access; roles don’t apply to them.")
+        elif form.is_valid():
+            names = form.cleaned_data["roles"]
+            user.groups.set(Group.objects.filter(name__in=names))
+            if names and not user.is_staff:
+                user.is_staff = True
+                user.save(update_fields=["is_staff"])
+            messages.success(request, f"Roles for {user.username}: {', '.join(names) or 'none'}.")
+        return redirect("dashboard:users")
 
 
 class UserToggleView(SuperuserRequiredMixin, View):

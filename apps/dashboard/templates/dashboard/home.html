@@ -5,13 +5,27 @@
 {% block heading %}Good {% now "G" as hour %}{% if hour|add:0 < 12 %}morning{% elif hour|add:0 < 17 %}afternoon{% else %}evening{% endif %}, {{ user.first_name|default:user.username }}{% endblock %}
 {% block subheading %}<p class="dash-subtitle">Here’s what’s happening at Kigali Public Library today, {% now "l j F Y" %}.</p>{% endblock %}
 {% block actions %}
-  <a href="{% url 'dashboard:applications_report' %}" class="btn btn-outline-dark" target="_blank"><i class="bi bi-file-earmark-pdf me-1"></i>Membership report</a>
-  <a href="{% url 'dashboard:resource_add' 'events' %}" class="btn btn-dark"><i class="bi bi-plus-lg me-1"></i>New event</a>
+  {% if 'applications' in can %}<a href="{% url 'dashboard:applications_report' %}" class="btn btn-outline-dark" target="_blank"><i class="bi bi-file-earmark-pdf me-1"></i>Membership report</a>{% endif %}
+  {% if 'staff-picks' in can %}<a href="{% url 'dashboard:resource_add' 'staff-picks' %}" class="btn {% if 'events' in can %}btn-outline-dark{% else %}btn-dark{% endif %}"><i class="bi bi-book me-1"></i>Add book</a>{% endif %}
+  {% if 'events' in can %}<a href="{% url 'dashboard:resource_add' 'events' %}" class="btn btn-dark"><i class="bi bi-plus-lg me-1"></i>New event</a>{% endif %}
 {% endblock %}
 
 {% block content %}
+{% if not can %}
+  <div class="dash-card">
+    <div class="empty-state py-5">
+      <i class="bi bi-shield-lock"></i>
+      <p class="mb-1 fw-semibold">No dashboard role assigned yet</p>
+      <p class="mb-0 text-muted">Ask an administrator to give you a role (for example Membership Officer or Books Editor).</p>
+    </div>
+  </div>
+{% else %}
+{% if not user.is_superuser %}
+  <p class="small text-muted mb-3"><i class="bi bi-person-badge me-1"></i>Your role{{ roles|length|pluralize }}: {% for r in roles %}<span class="fw-semibold">{{ r.name }}</span>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+{% endif %}
 <!-- KPI tiles -->
 <div class="row g-3 mb-4">
+  {% if 'applications' in can %}
   <div class="col-6 col-xl-3">
     <a href="{% url 'dashboard:applications' %}?status=pending" class="kpi-card">
       <span class="kpi-icon bg-warning-subtle text-warning-emphasis"><i class="bi bi-hourglass-split"></i></span>
@@ -26,6 +40,8 @@
       <span class="kpi-label">Approved members</span>
     </a>
   </div>
+  {% endif %}
+  {% if 'reservations' in can %}
   <div class="col-6 col-xl-3">
     <a href="{% url 'dashboard:reservations' %}?status=pending" class="kpi-card">
       <span class="kpi-icon bg-info-subtle text-info-emphasis"><i class="bi bi-calendar-check"></i></span>
@@ -34,6 +50,8 @@
       <span class="kpi-foot">{{ stats.reservations_upcoming }} confirmed upcoming</span>
     </a>
   </div>
+  {% endif %}
+  {% if 'events' in can %}
   <div class="col-6 col-xl-3">
     <a href="{% url 'dashboard:resource_list' 'events' %}" class="kpi-card">
       <span class="kpi-icon bg-primary-subtle text-primary-emphasis"><i class="bi bi-calendar-event"></i></span>
@@ -41,29 +59,34 @@
       <span class="kpi-label">Upcoming events</span>
     </a>
   </div>
+  {% endif %}
 </div>
 
 <div class="row g-3 mb-4">
+  {% if 'applications' in can or 'reservations' in can %}
   <!-- Trend chart -->
   <div class="col-12 col-xl-8">
     <div class="dash-card h-100">
       <div class="dash-card-head">
         <div>
           <h2 class="dash-card-title">Activity over the last 12 months</h2>
+          {% if 'applications' in can %}
           <p class="dash-card-sub mb-0">
             {{ stats.applications_this_month }} application{{ stats.applications_this_month|pluralize }} this month
             {% if stats.applications_change > 0 %}<span class="text-success fw-semibold"><i class="bi bi-arrow-up-short"></i>{{ stats.applications_change }} vs last month</span>
             {% elif stats.applications_change < 0 %}<span class="text-danger fw-semibold"><i class="bi bi-arrow-down-short"></i>{{ stats.applications_change|stringformat:"d"|slice:"1:" }} vs last month</span>
             {% else %}<span class="text-muted">· same as last month</span>{% endif %}
           </p>
+          {% endif %}
         </div>
       </div>
-      <div class="chart-box"><canvas id="trendChart" aria-label="Membership applications and reservations per month" role="img"></canvas></div>
+      <div class="chart-box"><canvas id="trendChart" aria-label="Activity per month" role="img"></canvas></div>
     </div>
   </div>
+  {% endif %}
 
   <!-- Needs attention -->
-  <div class="col-12 col-xl-4">
+  <div class="col-12 {% if 'applications' in can or 'reservations' in can %}col-xl-4{% else %}col-xl-6{% endif %}">
     <div class="dash-card h-100">
       <div class="dash-card-head"><h2 class="dash-card-title">Needs attention</h2></div>
       {% if attention %}
@@ -79,7 +102,22 @@
   </div>
 </div>
 
+  {% if not 'applications' in can and not 'reservations' in can %}
+  <div class="col-12 col-xl-6">
+    <div class="dash-card h-100">
+      <div class="dash-card-head"><h2 class="dash-card-title">At a glance</h2></div>
+      <dl class="glance-list mb-0">
+        {% for label, n in content_counts.items %}<div><dt>{{ label }} on homepage</dt><dd>{{ n }}</dd></div>{% endfor %}
+        {% if 'events' in can %}<div><dt>Upcoming events</dt><dd>{{ stats.events_upcoming }}</dd></div>{% endif %}
+      </dl>
+    </div>
+  </div>
+  {% endif %}
+</div>
+
+{% if 'applications' in can or 'reservations' in can %}
 <div class="row g-3 mb-4">
+  {% if 'applications' in can %}
   <div class="col-12 col-lg-6 col-xl-4">
     <div class="dash-card h-100">
       <div class="dash-card-head"><h2 class="dash-card-title">Applications by membership type</h2></div>
@@ -90,6 +128,8 @@
       {% endif %}
     </div>
   </div>
+  {% endif %}
+  {% if 'reservations' in can %}
   <div class="col-12 col-lg-6 col-xl-4">
     <div class="dash-card h-100">
       <div class="dash-card-head"><h2 class="dash-card-title">Most booked spaces</h2></div>
@@ -100,12 +140,14 @@
       {% endif %}
     </div>
   </div>
+  {% endif %}
   <div class="col-12 col-xl-4">
     <div class="dash-card h-100">
       <div class="dash-card-head"><h2 class="dash-card-title">At a glance</h2></div>
       <dl class="glance-list mb-0">
-        <div><dt>Total applications</dt><dd>{{ stats.applications_total }}</dd></div>
-        <div><dt>Registered website users</dt><dd>{{ stats.users_total }}</dd></div>
+        {% if 'applications' in can %}<div><dt>Total applications</dt><dd>{{ stats.applications_total }}</dd></div>{% endif %}
+        {% if user.is_superuser %}<div><dt>Registered website users</dt><dd>{{ stats.users_total }}</dd></div>{% endif %}
+        {% if 'reservations' in can %}<div><dt>Confirmed upcoming bookings</dt><dd>{{ stats.reservations_upcoming }}</dd></div>{% endif %}
         {% for label, n in content_counts.items %}
           <div><dt>{{ label }} on homepage</dt><dd>{{ n }}</dd></div>
         {% endfor %}
@@ -115,6 +157,7 @@
 </div>
 
 <div class="row g-3">
+  {% if 'applications' in can %}
   <div class="col-12 col-xl-6">
     <div class="dash-card h-100">
       <div class="dash-card-head">
@@ -143,6 +186,8 @@
       {% endif %}
     </div>
   </div>
+  {% endif %}
+  {% if 'reservations' in can %}
   <div class="col-12 col-xl-6">
     <div class="dash-card h-100">
       <div class="dash-card-head">
@@ -171,7 +216,10 @@
       {% endif %}
     </div>
   </div>
+  {% endif %}
 </div>
+{% endif %}
+{% endif %}
 
 {{ chart|json_script:"chart-data" }}
 {% endblock %}
@@ -185,15 +233,13 @@
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   Chart.defaults.color = "#6c757d";
 
-  new Chart(document.getElementById("trendChart"), {
+  const trendCanvas = document.getElementById("trendChart");
+  const trendSets = [];
+  if (data.applications) trendSets.push({ label: "Membership applications", data: data.applications, backgroundColor: accent, borderRadius: 4, maxBarThickness: 22 });
+  if (data.reservations) trendSets.push({ label: "Reservations", data: data.reservations, backgroundColor: mint, borderRadius: 4, maxBarThickness: 22 });
+  if (trendCanvas) new Chart(trendCanvas, {
     type: "bar",
-    data: {
-      labels: data.labels,
-      datasets: [
-        { label: "Membership applications", data: data.applications, backgroundColor: accent, borderRadius: 4, maxBarThickness: 22 },
-        { label: "Reservations", data: data.reservations, backgroundColor: mint, borderRadius: 4, maxBarThickness: 22 },
-      ],
-    },
+    data: { labels: data.labels, datasets: trendSets },
     options: {
       maintainAspectRatio: false,
       plugins: { legend: { position: "bottom", labels: { usePointStyle: true, boxWidth: 8 } } },

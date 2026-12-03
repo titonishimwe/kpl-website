@@ -4,7 +4,7 @@
 {% block title %}Staff & users{% endblock %}
 {% block breadcrumbs %}<span class="dash-crumb">Settings</span>{% endblock %}
 {% block heading %}Staff &amp; users{% endblock %}
-{% block subheading %}<p class="dash-subtitle">Give colleagues dashboard access, or remove it when they leave. Only administrators see this page.</p>{% endblock %}
+{% block subheading %}<p class="dash-subtitle">Give colleagues a role so they see only the part of the dashboard they work on. Only administrators see this page and have full access.</p>{% endblock %}
 {% block actions %}
   <button class="btn btn-dark" type="button" data-bs-toggle="collapse" data-bs-target="#newStaff" aria-expanded="{% if show_form %}true{% else %}false{% endif %}"><i class="bi bi-person-plus me-1"></i>Add staff account</button>
 {% endblock %}
@@ -16,16 +16,37 @@
     <h2 class="dash-card-title mb-3">New staff account</h2>
     <div class="row">
       {% for field in form %}
-        <div class="col-12 col-md-6">{% include "dashboard/_field.html" %}</div>
+        {% if field.name != "roles" %}
+          <div class="col-12 col-md-6">{% include "dashboard/_field.html" %}</div>
+        {% endif %}
       {% endfor %}
     </div>
+    <fieldset class="mb-3">
+      <legend class="form-label fs-6 mb-2">Roles</legend>
+      <div class="row g-2">
+        {% for role in roles %}
+          <div class="col-12 col-md-6">
+            <label class="border rounded p-2 d-flex gap-2 h-100" for="new-role-{{ forloop.counter }}">
+              <input class="form-check-input mt-1 flex-shrink-0" type="checkbox" name="roles" value="{{ role.name }}" id="new-role-{{ forloop.counter }}"
+                {% if role.name in form.roles.value %}checked{% endif %}>
+              <span><span class="fw-semibold d-block">{{ role.name }}</span><span class="small text-muted">{{ role.description }}</span></span>
+            </label>
+          </div>
+        {% endfor %}
+      </div>
+      <div class="form-text">Tick one or more. With none ticked, the person can sign in but sees no dashboard sections until you add a role.</div>
+      {% for error in form.roles.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+    </fieldset>
     <div class="form-actions"><button type="submit" class="btn btn-dark">Create account</button></div>
   </form>
 </div>
 
-<ul class="nav dash-tabs mb-3">
-  <li class="nav-item"><a class="nav-link {% if request.GET.role != 'staff' %}active{% endif %}" href="{% query_with role=None page=None %}">Everyone</a></li>
-  <li class="nav-item"><a class="nav-link {% if request.GET.role == 'staff' %}active{% endif %}" href="{% query_with role='staff' page=None %}">Staff only</a></li>
+<ul class="nav dash-tabs mb-3 flex-nowrap overflow-auto">
+  <li class="nav-item"><a class="nav-link text-nowrap {% if not request.GET.role %}active{% endif %}" href="{% query_with role=None page=None %}">Everyone</a></li>
+  <li class="nav-item"><a class="nav-link text-nowrap {% if request.GET.role == 'staff' %}active{% endif %}" href="{% query_with role='staff' page=None %}">All staff</a></li>
+  {% for role in roles %}
+    <li class="nav-item"><a class="nav-link text-nowrap {% if request.GET.role == role.name %}active{% endif %}" href="{% query_with role=role.name page=None %}">{{ role.name }}</a></li>
+  {% endfor %}
 </ul>
 
 <div class="dash-card">
@@ -37,7 +58,7 @@
   <div class="table-responsive">
     <table class="table dash-table align-middle mb-0">
       <thead>
-        <tr><th>User</th><th class="d-none d-md-table-cell">Role</th><th class="d-none d-lg-table-cell">Last login</th><th class="text-end">Access</th></tr>
+        <tr><th>User</th><th class="d-none d-md-table-cell">Access</th><th class="d-none d-lg-table-cell">Last login</th><th class="text-end">Manage</th></tr>
       </thead>
       <tbody>
         {% for u in page %}
@@ -52,14 +73,32 @@
               </div>
             </td>
             <td class="d-none d-md-table-cell">
-              {% if u.is_superuser %}<span class="badge rounded-pill text-bg-dark">Administrator</span>
-              {% elif u.is_staff %}<span class="badge rounded-pill bg-success-subtle text-success-emphasis">Staff</span>
+              {% if u.is_superuser %}<span class="badge rounded-pill text-bg-dark">Administrator · full access</span>
+              {% elif u.is_staff %}
+                {% for role in roles %}{% if role.name in u.role_names %}<span class="badge rounded-pill bg-success-subtle text-success-emphasis me-1">{{ role.name }}</span>{% endif %}{% endfor %}
+                {% if not u.role_names %}<span class="badge rounded-pill bg-warning-subtle text-warning-emphasis">Staff · no role</span>{% endif %}
               {% else %}<span class="badge rounded-pill text-bg-light border text-secondary">Website user</span>{% endif %}
               {% if not u.is_active %}<span class="badge rounded-pill bg-danger-subtle text-danger-emphasis">Disabled</span>{% endif %}
             </td>
             <td class="d-none d-lg-table-cell small text-muted">{{ u.last_login|date:"j M Y, H:i"|default:"Never" }}</td>
             <td class="text-end text-nowrap">
               {% if u != user and not u.is_superuser %}
+                <div class="dropdown d-inline">
+                  <button class="btn btn-sm btn-outline-dark dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" data-bs-popper-config='{"strategy":"fixed"}' aria-expanded="false">
+                    <i class="bi bi-person-gear me-1"></i>Roles
+                  </button>
+                  <form method="post" action="{% url 'dashboard:user_roles' u.pk %}" class="dropdown-menu dropdown-menu-end p-3 shadow-sm text-start" style="min-width: 17rem;">
+                    {% csrf_token %}
+                    <div class="small text-muted mb-2">Roles for <b>{{ u.username }}</b></div>
+                    {% for role in roles %}
+                      <div class="form-check mb-1">
+                        <input class="form-check-input" type="checkbox" name="roles" value="{{ role.name }}" id="role-{{ u.pk }}-{{ forloop.counter }}" {% if role.name in u.role_names %}checked{% endif %}>
+                        <label class="form-check-label" for="role-{{ u.pk }}-{{ forloop.counter }}" title="{{ role.description }}">{{ role.name }}</label>
+                      </div>
+                    {% endfor %}
+                    <button type="submit" class="btn btn-sm btn-dark w-100 mt-2">Save roles</button>
+                  </form>
+                </div>
                 <form method="post" action="{% url 'dashboard:user_toggle' u.pk 'staff' %}" class="d-inline">
                   {% csrf_token %}
                   <button class="btn btn-sm {% if u.is_staff %}btn-outline-secondary{% else %}btn-outline-success{% endif %}">{% if u.is_staff %}Remove dashboard{% else %}Make staff{% endif %}</button>

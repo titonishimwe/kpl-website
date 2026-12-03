@@ -1,8 +1,11 @@
 from django import forms
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.contrib.auth.forms import UserCreationForm
 
 from apps.core.models import MembershipApplication, RoomReservation, SiteSettings
+
+from .roles import ROLES
 
 
 class BootstrapMixin:
@@ -89,7 +92,21 @@ class SiteSettingsForm(StyledModelForm):
             yield title, icon, [self[name] for name in names]
 
 
+def role_field(**kwargs):
+    return forms.MultipleChoiceField(
+        choices=[(r.name, r.name) for r in ROLES],
+        widget=forms.CheckboxSelectMultiple,
+        required=False,
+        **kwargs,
+    )
+
+
 class StaffUserCreationForm(BootstrapMixin, UserCreationForm):
+    roles = role_field(
+        label="Roles",
+        help_text="What this person can do in the dashboard. Leave all unticked for no access yet.",
+    )
+
     class Meta:
         model = get_user_model()
         fields = ["username", "first_name", "last_name", "email"]
@@ -104,4 +121,9 @@ class StaffUserCreationForm(BootstrapMixin, UserCreationForm):
         user.is_staff = True
         if commit:
             user.save()
+            user.groups.set(Group.objects.filter(name__in=self.cleaned_data.get("roles", [])))
         return user
+
+
+class UserRolesForm(forms.Form):
+    roles = role_field()

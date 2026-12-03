@@ -1,7 +1,10 @@
+import shutil
+import tempfile
 from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -183,3 +186,125 @@ class StaffDashboardTest(TestCase):
         self.client.post(reverse("dashboard:user_toggle", args=[self.admin.pk, "active"]))
         self.admin.refresh_from_db()
         self.assertTrue(self.admin.is_active)
+
+
+TEMP_MEDIA = tempfile.mkdtemp()
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class RoleAccessTest(TestCase):
+    """Each staff role opens only its own sections; superusers open everything."""
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(TEMP_MEDIA, ignore_errors=True)
+
+    def setUp(self):
+        from django.contrib.auth.models import Group
+
+        self.Group = Group
+        self.app = make_application(document=SimpleUploadedFile("id.pdf", b"%PDF-1.4 secret", content_type="application/pdf"))
+
+    def login_with(self, *roles):
+        user = User.objects.create_user("worker", password="pw-123456!", is_staff=True)
+        user.groups.set(self.Group.objects.filter(name__in=roles))
+        self.client.login(username="worker", password="pw-123456!")
+        return user
+
+    def status(self, url):
+        return self.client.get(url).status_code
+
+    def test_role_groups_exist(self):
+        from .roles import ROLES
+
+        self.assertEqual(self.Group.objects.filter(name__in=[r.name for r in ROLES]).count(), len(ROLES))
+
+    def test_membership_officer(self):
+        self.login_with("Membership Officer")
+        for url in [
+            reverse("dashboard:applications"),
+            reverse("dashboard:application_detail", args=[self.app.pk]),
+            reverse("dashboard:application_pdf", args=[self.app.pk]),
+            reverse("dashboard:applications_report"),
+            reverse("dashboard:applications_csv"),
+            reverse("dashboard:application_document", args=[self.app.pk]),
+            reverse("dashboard:home"),
+        ]:
+            with self.subTest(url=url):
+                self.assertEqual(self.status(url), 200)
+        for url in [
+            reverse("dashboard:reservations"),
+            reverse("dashboard:resource_list", args=["staff-picks"]),
+            reverse("dashboard:resource_add", args=["events"]),
+            reverse("dashboard:settings"),
+            reverse("dashboard:users"),
+        ]:
+            with self.subTest(url=url):
+                self.assertEqual(self.status(url), 403)
+
+    def test_books_editor_cannot_see_applications(self):
+        self.login_with("Books Editor")
+        self.assertEqual(self.status(reverse("dashboard:resource_add", args=["staff-picks"])), 200)
+        self.client.post(reverse("dashboard:resource_add", args=["staff-picks"]), {
+            "title": "Things Fall Apart", "author": "Chinua Achebe", "category": StaffPick._meta.get_field("category").default,
+            "order": 0, "added_on": timezone.localdate().isoformat(), "is_active": "on",
+        })
+        self.assertTrue(StaffPick.objects.filter(title="Things Fall Apart").exists())
+        for url in [
+            reverse("dashboard:applications"),
+            reverse("dashboard:application_pdf", args=[self.app.pk]),
+            reverse("dashboard:application_document", args=[self.app.pk]),
+            reverse("dashboard:applications_csv"),
+            reverse("dashboard:resource_list", args=["events"]),
+        ]:
+            with self.subTest(url=url):
+                self.assertEqual(self.status(url), 403)
+        home = self.client.get(reverse("dashboard:home"))
+        self.assertNotContains(home, "Mugisha")
+        self.assertNotContains(home, reverse("dashboard:applications"))
+
+    def test_reservations_and_website_roles(self):
+        self.login_with("Reservations Officer", "Website Editor")
+        for url in [reverse("dashboard:reservations"), reverse("dashboard:resource_list", args=["closures"]),
+                    reverse("dashboard:resource_list", args=["events"]), reverse("dashboard:settings")]:
+            with self.subTest(url=url):
+                self.assertEqual(self.status(url), 200)
+        self.assertEqual(self.status(reverse("dashboard:applications")), 403)
+        self.assertEqual(self.status(reverse("dashboard:resource_list", args=["staff-picks"])), 403)
+
+    def test_staff_without_role_sees_only_empty_overview(self):
+        self.login_with()
+        self.assertContains(self.client.get(reverse("dashboard:home")), "No dashboard role assigned yet")
+        self.assertEqual(self.status(reverse("dashboard:applications")), 403)
+
+    def test_membership_documents_not_public(self):
+        self.assertEqual(self.status(self.app.document.url), 404)
+        self.assertEqual(self.status("/media/./" + self.app.document.name), 404)
+
+    def test_superuser_assigns_roles(self):
+        User.objects.create_superuser("boss", "boss@example.com", "pw-123456!")
+        worker = User.objects.create_user("worker", password="pw-123456!")
+        self.client.login(username="boss", password="pw-123456!")
+        self.client.post(reverse("dashboard:user_roles", args=[worker.pk]), {"roles": ["Books Editor"]})
+        worker.refresh_from_db()
+        self.assertTrue(worker.is_staff)
+        self.assertEqual(list(worker.groups.values_list("name", flat=True)), ["Books Editor"])
+        self.assertEqual(self.status(reverse("dashboard:application_document", args=[self.app.pk])), 200)
+
+    def test_superuser_creates_staff_with_roles(self):
+        User.objects.create_superuser("boss", "boss@example.com", "pw-123456!")
+        self.client.login(username="boss", password="pw-123456!")
+        self.client.post(reverse("dashboard:users"), {
+            "username": "alice", "first_name": "Alice", "last_name": "U", "email": "alice@example.com",
+            "password1": "Kpl-very-strong-9!", "password2": "Kpl-very-strong-9!", "roles": ["Membership Officer"],
+        })
+        alice = User.objects.get(username="alice")
+        self.assertTrue(alice.is_staff)
+        self.assertFalse(alice.is_superuser)
+        self.assertEqual(list(alice.groups.values_list("name", flat=True)), ["Membership Officer"])
+
+    def test_staff_cannot_assign_roles(self):
+        user = self.login_with("Membership Officer")
+        self.client.post(reverse("dashboard:user_roles", args=[user.pk]), {"roles": ["Website Editor"]})
+        self.assertEqual(list(user.groups.values_list("name", flat=True)), ["Membership Officer"])

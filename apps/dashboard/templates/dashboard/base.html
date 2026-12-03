@@ -12,6 +12,7 @@
 </head>
 <body class="dash-body">
 {% pending_counts as pending %}
+{% dashboard_access as can %}
 {% url 'dashboard:home' as home_url %}
 
 <div class="dash-shell">
@@ -32,26 +33,34 @@
     <nav class="dash-nav">
       <a href="{{ home_url }}" class="dash-link {% if path == home_url %}active{% endif %}"><i class="bi bi-grid-1x2"></i>Overview</a>
 
-      <div class="dash-nav-label">Requests</div>
+      {% if 'applications' in can or 'reservations' in can %}<div class="dash-nav-label">Requests</div>{% endif %}
+      {% if 'applications' in can %}
       <a href="{% url 'dashboard:applications' %}" class="dash-link {% if '/dashboard/applications/' in path %}active{% endif %}">
         <i class="bi bi-person-vcard"></i>Membership
         {% if pending.applications %}<span class="dash-count">{{ pending.applications }}</span>{% endif %}
       </a>
+      {% endif %}
+      {% if 'reservations' in can %}
       <a href="{% url 'dashboard:reservations' %}" class="dash-link {% if '/dashboard/reservations/' in path %}active{% endif %}">
         <i class="bi bi-calendar-check"></i>Reservations
         {% if pending.reservations %}<span class="dash-count">{{ pending.reservations }}</span>{% endif %}
       </a>
+      {% endif %}
 
-      <div class="dash-nav-label">Website content</div>
-      <a href="{% url 'dashboard:resource_list' 'events' %}" class="dash-link {% if '/content/events/' in path %}active{% endif %}"><i class="bi bi-calendar-event"></i>Events</a>
-      <a href="{% url 'dashboard:resource_list' 'spaces' %}" class="dash-link {% if '/content/spaces/' in path %}active{% endif %}"><i class="bi bi-door-open"></i>Spaces &amp; Rooms</a>
+      {% if 'staff-picks' in can %}
+      <div class="dash-nav-label">Books</div>
       <a href="{% url 'dashboard:resource_list' 'staff-picks' %}" class="dash-link {% if '/content/staff-picks/' in path %}active{% endif %}"><i class="bi bi-bookmark-star"></i>Staff Picks</a>
-      <a href="{% url 'dashboard:resource_list' 'impact' %}" class="dash-link {% if '/content/impact/' in path %}active{% endif %}"><i class="bi bi-graph-up-arrow"></i>Impact Figures</a>
-      <a href="{% url 'dashboard:resource_list' 'slides' %}" class="dash-link {% if '/content/slides/' in path %}active{% endif %}"><i class="bi bi-images"></i>Homepage Slides</a>
+      {% endif %}
 
-      <div class="dash-nav-label">Settings</div>
-      <a href="{% url 'dashboard:settings' %}" class="dash-link {% if '/dashboard/settings/' in path %}active{% endif %}"><i class="bi bi-sliders"></i>Website Settings</a>
-      <a href="{% url 'dashboard:resource_list' 'closures' %}" class="dash-link {% if '/content/closures/' in path %}active{% endif %}"><i class="bi bi-calendar-x"></i>Closure Days</a>
+      {% if 'events' in can or 'spaces' in can or 'impact' in can or 'slides' in can %}<div class="dash-nav-label">Website content</div>{% endif %}
+      {% if 'events' in can %}<a href="{% url 'dashboard:resource_list' 'events' %}" class="dash-link {% if '/content/events/' in path %}active{% endif %}"><i class="bi bi-calendar-event"></i>Events</a>{% endif %}
+      {% if 'spaces' in can %}<a href="{% url 'dashboard:resource_list' 'spaces' %}" class="dash-link {% if '/content/spaces/' in path %}active{% endif %}"><i class="bi bi-door-open"></i>Spaces &amp; Rooms</a>{% endif %}
+      {% if 'impact' in can %}<a href="{% url 'dashboard:resource_list' 'impact' %}" class="dash-link {% if '/content/impact/' in path %}active{% endif %}"><i class="bi bi-graph-up-arrow"></i>Impact Figures</a>{% endif %}
+      {% if 'slides' in can %}<a href="{% url 'dashboard:resource_list' 'slides' %}" class="dash-link {% if '/content/slides/' in path %}active{% endif %}"><i class="bi bi-images"></i>Homepage Slides</a>{% endif %}
+
+      {% if 'settings' in can or 'closures' in can or user.is_superuser %}<div class="dash-nav-label">Settings</div>{% endif %}
+      {% if 'settings' in can %}<a href="{% url 'dashboard:settings' %}" class="dash-link {% if '/dashboard/settings/' in path %}active{% endif %}"><i class="bi bi-sliders"></i>Website Settings</a>{% endif %}
+      {% if 'closures' in can %}<a href="{% url 'dashboard:resource_list' 'closures' %}" class="dash-link {% if '/content/closures/' in path %}active{% endif %}"><i class="bi bi-calendar-x"></i>Closure Days</a>{% endif %}
       {% if user.is_superuser %}
         <a href="{% url 'dashboard:users' %}" class="dash-link {% if '/dashboard/users/' in path %}active{% endif %}"><i class="bi bi-people"></i>Staff &amp; Users</a>
         <a href="/admin/" class="dash-link" target="_blank" rel="noopener"><i class="bi bi-shield-lock"></i>Django Admin <i class="bi bi-box-arrow-up-right ms-auto small"></i></a>
@@ -78,7 +87,7 @@
           <span class="d-none d-sm-inline">{{ user.get_full_name|default:user.username }}</span>
         </button>
         <ul class="dropdown-menu dropdown-menu-end shadow-sm">
-          <li><span class="dropdown-item-text small text-muted">{% if user.is_superuser %}Administrator{% else %}Staff{% endif %}</span></li>
+          <li><span class="dropdown-item-text small text-muted">{% if user.is_superuser %}Administrator (full access){% else %}{% role_names as rn %}{{ rn|default:"Staff (no role yet)" }}{% endif %}</span></li>
           <li><a class="dropdown-item" href="{% url 'accounts:profile' %}"><i class="bi bi-person me-2"></i>My profile</a></li>
           <li><a class="dropdown-item" href="{% url 'core:home' %}" target="_blank" rel="noopener"><i class="bi bi-globe2 me-2"></i>View website</a></li>
           <li><hr class="dropdown-divider"></li>

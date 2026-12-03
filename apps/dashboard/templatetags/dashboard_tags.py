@@ -91,3 +91,18 @@ def pending_counts():
         "applications": MembershipApplication.objects.filter(status="pending").count(),
         "reservations": RoomReservation.objects.filter(status="pending").count(),
     }
+
+
+@register.simple_tag(takes_context=True)
+def dashboard_access(context):
+    """Sections the current user may open, e.g. {% if 'applications' in can %}."""
+    from apps.dashboard.roles import user_sections
+
+    return user_sections(context["request"].user)
+
+
+@register.simple_tag(takes_context=True)
+def role_names(context):
+    from apps.dashboard.roles import user_roles
+
+    return ", ".join(r.name for r in user_roles(context["request"].user))
